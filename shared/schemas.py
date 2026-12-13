@@ -1,15 +1,16 @@
 """Pydantic request/response models shared by the API and (optionally) the UI.
 
-The contract between the three clouds. "Gen-It" is a **variational autoencoder**
-(VAE): it learns a 2-D latent space over synthetic images, then generates,
-reconstructs, and interpolates in that space. The *shape* of the contract follows
+The contract between the three clouds. "GenStudio" is a generative
+sampling service: a **VAE** (2-D latent) and a **DDPM** (diffusion) trained on the same
+synthetic images, compared with FID / Inception Score, with a signed provenance
+manifest for every sample served. The *shape* of the contract follows
 the base template; the fields swap classification metrics for VAE metrics
 (reconstruction loss / KL / ELBO) and add the generative endpoints.
 """
 from __future__ import annotations
 
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -46,13 +47,23 @@ class TrainRequest(BaseModel):
     dataset_id: int
     lr: float = Field(0.001, gt=0.0, description="Adam learning rate.")
     batch_size: int = Field(64, ge=1)
-    epochs: int = Field(20, ge=1, le=500)
+    epochs: int = Field(20, ge=1, le=500, description="VAE epochs.")
+    ddpm_epochs: int = Field(30, ge=1, le=300)
+    ddpm_timesteps: int = Field(100, ge=10, le=1000)
+    seed: int = Field(0, description="Training seed (init, shuffling, noise) for both models.")
 
 
 class VAEMetrics(BaseModel):
     recon_loss: float = Field(..., description="Per-image reconstruction BCE (held-out).")
     kl: float = Field(..., description="Per-image KL(q(z|x) || N(0, I)).")
     elbo: float = Field(..., description="Evidence lower bound = -(recon_loss + kl).")
+
+
+class DDPMMetrics(BaseModel):
+    ddpm_loss: float = Field(..., description="Held-out noise-prediction MSE (fixed noise/t).")
+    ddpm_train_loss: float = Field(..., description="Final-epoch training MSE.")
+    epochs: int
+    timesteps: int
 
 
 class Run(BaseModel):
@@ -67,11 +78,20 @@ class Run(BaseModel):
     kl: float
     elbo: float
     created_at: datetime
+    seed: Optional[int] = None
+    ddpm_epochs: Optional[int] = None
+    ddpm_timesteps: Optional[int] = None
+    ddpm_loss: Optional[float] = None
+    fid_vae: Optional[float] = None
+    fid_ddpm: Optional[float] = None
+    is_vae: Optional[float] = None
+    is_ddpm: Optional[float] = None
 
 
 class TrainResponse(BaseModel):
     run_id: int
     metrics: VAEMetrics
+    ddpm: Optional[DDPMMetrics] = None
 
 
 # ---------------------------------------------------------------------------
@@ -89,6 +109,9 @@ class ImageResponse(BaseModel):
     run_id: int
     image_png: str = Field(..., description="base64 PNG of the decoded image.")
     z: List[float] = Field(..., description="The latent point that was decoded.")
+    sample_id: Optional[str] = None
+    image_sha256: Optional[str] = None
+    persisted: bool = Field(False, description="Hash + thumbnail + manifest stored in Supabase.")
 
 
 # ---------------------------------------------------------------------------
@@ -153,6 +176,100 @@ class LatentScatterResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# DDPM sampling + provenance
+# ---------------------------------------------------------------------------
+class SampleDDPMRequest(BaseModel):
+    run_id: int
+    seed: int = Field(0, description="Sample k uses seed+k; fixed seed => identical pixels.")
+    n: int = Field(1, ge=1, le=64)
+
+
+class SampleItem(BaseModel):
+    sample_id: str
+    seed: int
+    image_png: str = Field(..., description="base64 PNG (carries the LSB watermark).")
+    image_sha256: str
+    watermark_id: str
+    persisted: bool
+    manifest: Dict[str, Any] = Field(..., description="Signed C2PA-style manifest bundle.")
+
+
+class SampleDDPMResponse(BaseModel):
+    run_id: int
+    timesteps: int
+    samples: List[SampleItem]
+
+
+class GalleryRequest(BaseModel):
+    run_id: int
+    n: int = Field(32, ge=32, le=64, description="Samples per model (>= 32).")
+    seed: int = Field(0)
+
+
+class GalleryResponse(BaseModel):
+    run_id: int
+    n: int
+    real_png: str = Field(..., description="Grid of held-out REAL images (display only).")
+    vae_png: str
+    ddpm_png: str
+    vae_sample_ids: List[str]
+    ddpm_sample_ids: List[str]
+    persisted: bool
+
+
+class VerifyResponse(BaseModel):
+    sample_id: str
+    signature_valid: bool
+    key_trusted: bool = Field(..., description="Signing key id matches a key THIS service trusts.")
+    key_id: Optional[str]
+    hash_matches_record: bool
+    thumbnail_matches_record: bool
+    reproduced: Optional[bool] = Field(None, description="Regenerated from params; hash equal? (None if not asked)")
+    verdict: str
+    manifest: Dict[str, Any]
+
+
+class IdentifyRequest(BaseModel):
+    image_png: str = Field(..., description="base64 PNG, 28x28 grayscale.")
+
+
+class IdentifyResponse(BaseModel):
+    watermark_id: str
+    sha256: str
+    matches: List[str] = Field(..., description="sample_ids whose watermark_id matches.")
+    exact_hash_match: Optional[str] = Field(None, description="sample_id whose stored hash equals this image.")
+    note: str
+
+
+# ---------------------------------------------------------------------------
+# Evaluation (FID / Inception Score)
+# ---------------------------------------------------------------------------
+class EvaluateRequest(BaseModel):
+    run_id: int
+    n_samples: int = Field(128, ge=16, le=1000)
+    n_bootstrap: int = Field(20, ge=0, le=200)
+    seed: int = Field(0)
+
+
+class ModelEval(BaseModel):
+    fid: float
+    fid_ci: List[float]
+    is_mean: float
+    is_ci: List[float]
+
+
+class EvaluateResponse(BaseModel):
+    run_id: int
+    n_samples: int
+    n_bootstrap: int
+    backend: str
+    models: Dict[str, ModelEval]
+    real_vs_real_fid: Optional[float] = None
+    real_is: float
+    persisted: bool
+
+
+# ---------------------------------------------------------------------------
 # Meta / Ops
 # ---------------------------------------------------------------------------
 class ClassesResponse(BaseModel):
@@ -161,9 +278,14 @@ class ClassesResponse(BaseModel):
 
 
 class Health(BaseModel):
+    model_config = {"protected_namespaces": ()}
+
     status: str
     model_loader: bool
     supabase: bool
+    provenance_key_id: Optional[str] = None
+    signing_key_persistent: bool = False
+    models_cached: int = 0
 
 
 class Version(BaseModel):
