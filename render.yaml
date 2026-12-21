@@ -19,3 +19,5 @@ services:
         sync: false
       - key: ALLOWED_ORIGINS
         value: "*"
+      - key: PROVENANCE_SIGNING_KEY
+        sync: false

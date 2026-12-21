@@ -25,9 +25,9 @@ from supabase import create_client
 
 API_URL = st.secrets["API_URL"].rstrip("/")
 
-st.set_page_config(page_title="Gen-It", page_icon="🎨", layout="wide")
-st.title("🎨 Gen-It — A Live Variational Autoencoder")
-st.caption("Streamlit (this UI) → FastAPI (VAE) → Supabase (data). Three clouds.")
+st.set_page_config(page_title="GenStudio", page_icon="🎨", layout="wide")
+st.title("🎨 GenStudio: VAE + DDPM with provenance")
+st.caption("Streamlit (this UI) → FastAPI (VAE + DDPM) → Supabase (data). Three clouds.")
 
 
 @st.cache_resource
@@ -41,14 +41,14 @@ def api_get(path: str, **params):
     return r.json()
 
 
-def api_post(path: str, payload: dict):
-    r = requests.post(f"{API_URL}{path}", json=payload, timeout=180)
+def api_post(path: str, payload: dict, timeout: int = 900):
+    r = requests.post(f"{API_URL}{path}", json=payload, timeout=timeout)
     r.raise_for_status()
     return r.json()
 
 
-concepts, train_tab, gen_tab, recon_tab, interp_tab, scatter_tab, history_tab, card_tab = st.tabs(
-    ["Concepts", "Train", "Generate", "Reconstruct", "Interpolate", "Latent Scatter", "Run History", "Model Card"]
+concepts, train_tab, gen_tab, recon_tab, interp_tab, scatter_tab, history_tab, card_tab, ddpm_tab, eval_tab, audit_tab = st.tabs(
+    ["Concepts", "Train", "Generate", "Reconstruct", "Interpolate", "Latent Scatter", "Run History", "Model Card", "DDPM Sample", "Evaluation", "Sample Audit"]
 )
 
 # ---------------------------------------------------------------------------
@@ -261,3 +261,59 @@ with card_tab:
             st.markdown(fh.read())
     except FileNotFoundError:
         st.warning("MODEL_CARD.md not found.")
+
+def b64img(s):
+    return base64.b64decode(s)
+
+
+with ddpm_tab:
+    st.header("DDPM: sample by reverse diffusion")
+    run_id = _run_id_input("ddpm_run")
+    c1, c2 = st.columns(2)
+    seed = c1.number_input("Seed", value=0, step=1, key="ddpm_seed")
+    n = c2.slider("Samples", 1, 16, 4)
+    if st.button("Sample", type="primary"):
+        resp = api_post("/sample_ddpm", {"run_id": run_id, "seed": int(seed), "n": n})
+        cols = st.columns(4)
+        for i, x in enumerate(resp["samples"]):
+            cols[i % 4].image(b64img(x["image_png"]), width=112)
+            cols[i % 4].code(x["sample_id"])
+
+with eval_tab:
+    st.header("Evaluation: VAE vs DDPM")
+    run_id = _run_id_input("eval_run")
+    if st.button("Build side-by-side gallery (32 per model)"):
+        g = api_post("/gallery", {"run_id": run_id, "n": 32})
+        for col, (key, label) in zip(st.columns(3), [("real_png", "Real (held out)"), ("vae_png", "VAE"), ("ddpm_png", "DDPM")]):
+            col.image(b64img(g[key]), caption=label)
+    n_eval = st.slider("Images per model for FID / IS", 32, 256, 128, step=32)
+    if st.button("Compute FID and IS", type="primary"):
+        with st.spinner("Evaluating (slow on a free CPU instance)..."):
+            r = api_post("/evaluate", {"run_id": run_id, "n_samples": n_eval})
+        st.dataframe(pd.DataFrame(r["models"]).T)
+        st.caption(f"n={r['n_samples']}, bootstrap={r['n_bootstrap']}, real-vs-real FID={r['real_vs_real_fid']}, real IS={r['real_is']:.2f}")
+    st.subheader("Stored evaluations")
+    try:
+        rows = supabase_anon().table("evaluations").select("*").eq("run_id", run_id).order("created_at", desc=True).limit(10).execute().data
+        st.dataframe(pd.DataFrame(rows))
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"Could not read evaluations: {exc}")
+
+with audit_tab:
+    st.header("Sample Audit")
+    try:
+        past = supabase_anon().table("samples").select("sample_id,run_id,model_kind,created_at").order("created_at", desc=True).limit(200).execute().data
+    except Exception as exc:  # noqa: BLE001
+        past = []
+        st.error(f"Could not read samples: {exc}")
+    st.dataframe(pd.DataFrame(past))
+    picked = st.selectbox("Recent sample", [p["sample_id"] for p in past])
+    sid = st.text_input("Or paste any sample_id").strip() or picked
+    repro = st.checkbox("Also regenerate and compare the hash", value=True)
+    if st.button("Audit sample", type="primary") and sid:
+        row = api_get(f"/samples/{sid}")["sample"]
+        v = api_get(f"/samples/{sid}/verify", reproduce=repro)
+        st.image(b64img(row["thumb_png_b64"]), caption="Stored 14x14 thumbnail", width=112)
+        st.write(v["verdict"])
+        st.json({k: v[k] for k in ("signature_valid", "key_trusted", "hash_matches_record", "thumbnail_matches_record", "reproduced")})
+        st.json(v["manifest"])

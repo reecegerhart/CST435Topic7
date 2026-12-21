@@ -24,7 +24,7 @@ Synthetic 28×28 shapes only (`DATASET_CARD.md`). Only generator parameters are 
 * VAE: held-out per-image reconstruction BCE, KL, ELBO (posterior-mean decode, deterministic).
 * DDPM: held-out noise-prediction MSE with fixed noise/timesteps (predict-zero baseline = 1.0); final train MSE for overfitting check.
 * Both: **FID** and **Inception Score** via torch-fidelity (Inception-v3, TF-2015 weights) with 95 % bootstrap intervals and a real-vs-real noise floor, persisted to
-  `evaluations` and `runs`. Methodology, a reference run (DDPM FID ≈ 110 vs VAE ≈ 262 at n=128) and per-metric failure modes are in the README.
+  `evaluations` and `runs`. Methodology and per-metric failure modes are in the README.
 
 ## Privacy, provenance and what we log
 * Every served sample is logged as **SHA-256 + 14×14 thumbnail + signed C2PA-style manifest**; never the raw sample bytes. Reconstructions log input hash + shape + error.
