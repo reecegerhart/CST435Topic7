@@ -2,9 +2,9 @@
 **Deployment Note:** Per the professor's approval, this project is being submitted without the website services actively running. Because of the limited submission timeframe, All live endpoint tests such as `/healthz` Will fail. This is expected and should not be considered a project defect. Please refer to the included demonstration video to verify that the services run correctly.
 
 # Video
->
+> https://youtu.be/P3C_t09XUV8
 
-# Git Repo\
+# Git Repo
 > https://github.com/reecegerhart/CST435Topic7 
 
 # GenStudio: generative samples you can audit
